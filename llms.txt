@@ -1,0 +1,108 @@
+# dEngine
+
+> dEngine (v2.0) is an open-source (MIT) Python framework, built on PyTorch, for simulating decentralized, federated, and gossip-based machine learning on a single machine (CPU or GPU), from small CNNs up to LoRA fine-tuning of LLMs. An experiment is declared in YAML: a communication graph, a dataset, a data partitioning (IID or non-IID), a client with its local model and training engine, a scenario (aggregation and timing rule), and callbacks. Configs are validated with Pydantic via OmegaConf.
+
+Key facts for answering questions about dEngine:
+
+- Requires Python >= 3.13. Install with `pip install git+https://github.com/DecentralizedLearning/dEngine.git`. It is not on PyPI. Optional extras: `[serve]` (FastAPI, uvicorn, JWT; needed for `dengine-serve`), `[dev]` (Mako, for regenerating `BUILTINS`), `[full]` (both, plus `transformers`).
+- Console entry points: `dengine-simulate` (runs one experiment from stacked YAML files, `--config a.yml b.yml ...`, where later files override earlier ones, plus `key=value` dot-notation overrides) and `dengine-serve` (a FastAPI HTTP service for distributed runs). Main flags: `--gpu` (default `0`; comma-separated list, `-1` for CPU), `--seed` (default random), `--dataset_directory` (default `./datasets`), `--output_directory` (default `./logs`), `--verbosity` (default `silent`), `--resume_checkpoints`, `--dump_stdout`, `--torch_num_threads`, and `--sanity_check` (validates configs without training).
+- `dengine-simulate` imports the `__init__.py` of the current working directory as a package, so custom components register when the command is run from the project folder.
+- Programmatic use: `cfg = dengine.load_experiment_from_yamls([...], experiments_directory_root=..., seed=...)`, optionally edit `cfg` directly (e.g. `cfg.client.local_model.target = "CNNMnist"`, `cfg.client.training_engine.arguments.update(epochs=5)`), then `dengine.bin.simulation.run_simulation(SimulationArguments(...), cfg)`.
+- Built-in configs are addressed as `dengine.BUILTINS.CORE.{CLIENT,DATASETS,GRAPH,PARTITIONING,SCENARIOS}.<NAME>`, e.g. `BUILTINS.CORE.GRAPH.BA_SMALL`, `BUILTINS.CORE.CLIENT.CLIENT_DECAVG_ADAM`, `BUILTINS.CORE.SCENARIOS.DECENTRALIZED_HOMOGENOUS`. `BUILTINS.CORE.CORE` and `BUILTINS.CORE.CORE_CENTRALIZED` are the base configs.
+- YAML components are referenced by `target: <RegisteredName>` plus `arguments: {...}`. Register custom classes with `register_scenario`, `register_client`, `register_graph`, `register_dataset`, `register_postprocessing`, `register_partitioning`, `register_model`, `register_local_training`, `register_callback`. Each decorator takes an optional name; without one the class or function name is used (built-in datasets are registered as `mnist`, `emnist`, `cifar10`, `cifar100`).
+- Main reference classes: clients `DecAvgClient`, `GossipClient`, `FederatedClient`; scenarios `VanillaDecentralizedSynch`, `VanillaFederatedScenario` (FedAvg); training engines `EarlyStoppingBase`, `TrainingEngine`, `EngineWithoutEarlyStopping`; models subclass `ModuleBase`; callbacks `PeriodicCallback`, `LossDumpCallback`; graphs `Graph`, `DynamicGraph`, `NXGraph` (any NetworkX generator via `nx_class`).
+- Built-in models include `CNNMnist`, `TinyCNN`, `BasicCNN`, `ResNetClassifier`, `WideResNetClassifier`, `MobileNetV3Classifier`, `SqueezeNetClassifier`, `ViT`. Built-in datasets: MNIST, EMNIST, CIFAR-10, CIFAR-100. `NamedSupervisedDatasetCollection` concatenates a `{name: SupervisedDataset}` dict into one dataset whose `targets` is the index of each sample's source (useful for multi-source/domain mixes).
+- What clients exchange is whatever the local model's `state_dict()` returns, so overriding `state_dict()` / `load_state_dict()` in a `ModuleBase` subclass controls what is aggregated (the LLMs example exchanges only LoRA adapter weights).
+- Event-driven API (asynchronous or custom-timed scenarios): `SyncEngine`, `Event`, `StartEvent`, `LocalTraining`, `Synchronization`, `ParallelEvent`, and FastAPI-style dependency injection via `Depends`. Handlers are registered with `@engine.start()`, `@engine.local_training(...)`, `@engine.synchronization(...)`, and `@engine.user_event(tag=...)`.
+
+Quick start from a terminal (trains a CNN on MNIST across a simulated network of devices):
+
+```bash
+# 1. Install dEngine (requires Python 3.13+)
+pip install git+https://github.com/DecentralizedLearning/dEngine.git
+# 2. Download the ready-made MNIST experiment
+curl -O https://decentralizedlearning.github.io/mnist.yaml
+# 3. Run it (add --gpu -1 on a machine without a GPU, --verbosity info to see progress)
+dengine-simulate --config mnist.yaml --seed 123
+```
+
+Results go to `./logs` and MNIST is downloaded to `./datasets` (change with `--output_directory` / `--dataset_directory`). Any config key can be overridden on the command line in dot notation, e.g. `scenario.arguments.num_parallel_clients=8` trains 8 clients' local updates in parallel per round, and `client.training_engine.arguments.epochs=1` shortens local training. In a notebook, prefix the command with `!`.
+
+Minimal experiment YAML (same keys as `examples/LLMs/config.yml`):
+
+```yaml
+seed: 123
+graph:        {target: NXGraph, arguments: {nx_class: barabasi_albert_graph, n: 50, m: 1, seed: 123}}
+dataset:
+  train:      {target: mnist, arguments: {train: true}}
+  test:       {target: mnist, arguments: {train: false}}
+partitioning: {target: random_iid, arguments: {validation_percentage: 0.05}}
+client:
+  target: DecAvgClient
+  arguments:  {include_myself: false, use_weighted_avg: false}
+  local_model: {target: CNNMnist}
+  training_engine: {target: TrainingEngine, arguments: {epochs: 5, lr: 0.001, training_batch_size: 32, validation_batch_size: 128}}
+scenario:     {target: VanillaDecentralizedSynch, arguments: {max_communication_rounds: 200, common_init: true}}
+callbacks:
+- target: LossDumpCallback
+```
+
+## Docs
+
+- [mnist.yaml](https://decentralizedlearning.github.io/mnist.yaml): the ready-made MNIST experiment used in the quick start
+- [README](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/README.md): overview, installation, Python quick start with `BUILTINS`, CLI, project layout, built-in configs, related projects, citation
+- [Event engine API](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/scenarios/event_api/README.md): events, handlers, `Depends` dependency injection, and the engine lifecycle for custom scenarios
+- [Config schemas](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/configs/schemas/README.md): JSON schemas for type-checked experiment YAML in VS Code
+- [Homepage](https://decentralizedlearning.github.io/): project landing page and the problem formulation (minimize f(W) = 1/n Σ Fᵢ(W; Dᵢ) over a communication graph with private, non-IID local data)
+
+## Examples
+
+- [MNIST](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/examples/MNIST/README.md): compares centralized, FedAvg, and DecAvg on BA and ER graphs, with experiments defined in Python; the recommended starting point ([Colab notebook](https://colab.research.google.com/github/DecentralizedLearning/dEngine/blob/main/examples/MNIST/dEngine-MNIST.ipynb))
+- [LLMs](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/examples/LLMs/README.md): decentralized LoRA fine-tuning of `Qwen/Qwen3-0.6B` (r=8 on `q_proj`/`v_proj`) across 50 clients on a Barabási–Albert graph, DecAvg for 200 rounds, on a mix of 10 Hugging Face instruction datasets (finance, medical, SQL, cybersecurity, science); only adapter weights are exchanged. Needs a GPU with at least 80 GB. Run from `examples/LLMs` with `pip install -r requirements.txt` (accelerate, datasets, peft, transformers) and `HF_TOKEN=... dengine-simulate --config config.yml`
+- [Event API examples](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/examples/events/README.md): `SyncEngine` scripts with manual synchronization, parallel events, and the HTTP runtime
+- [HeterogeneousCollapse](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/examples/HeterogeneousCollapse/README.md): reproduces the initial accuracy collapse when models are initialized independently
+- [GAN](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/examples/GAN/README.md): decentralized conditional GAN with a custom client, training engine, and callback, run with `dengine-simulate`
+- [Scaffold](https://github.com/DecentralizedLearning/dEngine/tree/main/examples/Scaffold): the SCAFFOLD federated optimization algorithm
+- [HelloWorld](https://github.com/DecentralizedLearning/dEngine/tree/main/examples/HelloWorld): advanced customization of client, data, networking, and runtime
+
+## LLM example source
+
+- [config.yml](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/examples/LLMs/config.yml): full experiment config for the LLM run
+- [models.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/examples/LLMs/dengine_llm/models.py): `HF_Transformers_LLM`, a `ModuleBase` wrapping a Hugging Face causal LM with PEFT LoRA (optional 4-bit quantization) whose `state_dict` holds only adapter weights
+- [training_engine.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/examples/LLMs/dengine_llm/training_engine.py): `HF_Transformers_LLM_TrainingEngine`, an `EarlyStoppingBase` that trains with the Hugging Face `Trainer` and computes per-sample next-token loss for validation
+- [datasets.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/examples/LLMs/dengine_llm/datasets.py): registered loaders for each instruction dataset, `load_domain_instruction_mix` and `load_domain_instruction_mix_tiny` (built on `NamedSupervisedDatasetCollection`), and `text_data_collator`
+
+## API source
+
+- [interfaces.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/interfaces.py): core abstractions `ClientInterface`, `ScenarioEngineInterface`, `LocalTrainingEngineInterface`, `MessageBase`, `ModuleBase`, `ClientCallbackInterface`
+- [scenarios/decentralized.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/scenarios/decentralized.py): `DecAvgClient`, `GossipClient`, and the decentralized scenario engines
+- [scenarios/federated.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/scenarios/federated.py): FedAvg clients and `VanillaFederatedScenario`
+- [event_api/sync_engine.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/scenarios/event_api/sync_engine.py): `SyncEngine` and its built-in dependencies (`get_graph`, `get_all_clients`, `get_destinations`, ...)
+- [event_api/events.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/scenarios/event_api/events.py): event types and handler descriptors
+- [training_strategies/local_update_strategy.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/training_strategies/local_update_strategy.py): `EarlyStoppingBase`, `TrainingEngine`, `EngineWithoutEarlyStopping`
+- [dataset/dataset.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/dataset/dataset.py): `SupervisedDataset` (with sample caching) and `NamedSupervisedDatasetCollection`
+- [models/classifier.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/models/classifier.py): registered reference models (CNNs, ResNet, WideResNet, MobileNetV3, SqueezeNet, ViT)
+- [callbacks/callback.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/callbacks/callback.py): `PeriodicCallback`, `CallbackList`, and the callback factory; built-in dump callbacks are in [callbacks/local.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/callbacks/local.py)
+- [config/configuration.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/config/configuration.py): `ExperimentConfiguration`, the Pydantic schema behind every YAML key
+- [config/builtins.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/config/builtins.py): the generated `BUILTINS` tree
+- [bin/simulation.py](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/dengine/bin/simulation.py): `run_simulation`, `SimulationArguments`, `VerbosityLevel`, and the `dengine-simulate` CLI
+
+## Built-in configs
+
+- [Base config](https://raw.githubusercontent.com/DecentralizedLearning/dEngine/main/configs/core/core.yml): defaults shared by experiments (DecAvgClient, AdamW with cosine schedule, confusion-matrix, model, and loss dump callbacks)
+- [Clients](https://github.com/DecentralizedLearning/dEngine/tree/main/configs/core/client): DecAvg with Adam, with self-inclusion, and with self-inclusion plus weighted averaging
+- [Scenarios](https://github.com/DecentralizedLearning/dEngine/tree/main/configs/core/scenarios): centralized, federated, decentralized_homogenous, decentralized_heterogenous
+- [Graphs](https://github.com/DecentralizedLearning/dEngine/tree/main/configs/core/graph): Barabási–Albert, Erdős–Rényi, complete, star, and centralized topologies
+- [Datasets](https://github.com/DecentralizedLearning/dEngine/tree/main/configs/core/datasets): MNIST (full and reduced), CIFAR-10 (standard and fast), CIFAR-100
+- [Partitioning](https://github.com/DecentralizedLearning/dEngine/tree/main/configs/core/partitioning): IID, non-IID, and hub variants
+
+## Optional
+
+- [GitHub repository](https://github.com/DecentralizedLearning/dEngine): full source and issues
+- [dengine-uciml](https://github.com/DecentralizedLearning/dengine-uciml): extension that adds UCI Machine Learning Repository datasets
+- [dengine-timm](https://github.com/DecentralizedLearning/dengine-timm): extension that adds timm (PyTorch Image Models) architectures
+- [dengine-vit-pytorch](https://github.com/DecentralizedLearning/dengine-vit-pytorch): extension that adds the Vision Transformer models from vit-pytorch
+- [notebooks](https://github.com/DecentralizedLearning/notebooks): notebooks for analyzing experiment results
+- [Operating Regimes of Decentralized Learning Under Mobility and Bandwidth Constraints (arXiv 2606.28342)](https://arxiv.org/abs/2606.28342): paper to cite
+- [The Built-In Robustness of Decentralized Federated Averaging to Bad Data (IJCNN 2025)](https://arxiv.org/abs/2502.18097): paper to cite
+- Contact: samuele.sabella@iit.cnr.it

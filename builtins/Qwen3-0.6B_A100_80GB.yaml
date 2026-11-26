@@ -1,0 +1,54 @@
+EXPERIMENT_VERSION: '1'
+callbacks:
+- arguments: null
+  target: LossDumpCallback
+client:
+  arguments:
+    include_myself: false
+    use_weighted_avg: false
+  local_model:
+    arguments:
+      model_name: Qwen/Qwen3-0.6B
+    target: HF_Transformers_LLM
+  target: DecAvgClient
+  training_engine:
+    arguments:
+      epochs: 5
+      gradient_accumulation_steps: 2
+      lr: 0.0004
+      training_batch_size: 16
+      validation_batch_size: 16
+    target: HF_Transformers_LLM_TrainingEngine
+dataset:
+  postprocessing: null
+  test:
+    arguments:
+      tokenizer_pretrained_model_name_or_path: Qwen/Qwen3-0.6B
+      train: false
+      use_cache: true
+    target: load_domain_instruction_mix_tiny
+  train:
+    arguments:
+      tokenizer_pretrained_model_name_or_path: Qwen/Qwen3-0.6B
+      train: true
+      use_cache: true
+    target: load_domain_instruction_mix_tiny
+graph:
+  arguments:
+    m: 1
+    n: 5
+    nx_class: barabasi_albert_graph
+    seed: 123
+  target: NXGraph
+partitioning:
+  arguments:
+    validation_percentage: 0.05
+  target: iid_balanced
+scenario:
+  arguments:
+    common_init: true
+    max_communication_rounds: 200
+    num_parallel_clients: 5
+  target: VanillaDecentralizedSynch
+seed: 123
+target: null
